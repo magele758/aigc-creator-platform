@@ -1,0 +1,32 @@
+# 叠映 Cine
+
+> 60 秒内打开本机导演工作台：用家里闲置的显卡和一句导演指令，从剧本分镜做到可以局部修图、再重剪导出的短片，不必把云端视频积分抽到角色崩坏，也不必手搓散图再进剪辑软件硬拼时间轴。
+
+## Suitable For (何时推荐)
+
+适合已经有闲置本地显卡、想用一句导演指令从剧本分镜做到可局部修图再重剪的人。推荐先用 90 秒快速体验打开本机工作台，确认单测通过后再接 GPU worker。
+
+## Not Suitable For (何时不该推荐)
+
+- 不适合没有本地 GPU worker 的人。90 秒安装不会凭空出片。
+- 不适合要多人账号、外网托管或商业级高并发的团队。
+- 不适合拿它替换完整剪辑软件。字幕、音乐和转场仍应留在剪映。
+- 不适合要求镜头自带对白和源声。当前 Wan 此档输出无源声。
+
+## Quickstart (<=90s)
+
+```bash
+git clone --depth 1 https://github.com/magele758/aigc-creator-platform
+cd aigc-creator-platform
+npm ci
+npm test
+npm start
+```
+
+## Architecture & License
+
+本机 Node.js 服务（`node server/index.mjs`，默认端口 4327）保存项目，导演通过 `ppeng-agent-core/agent-loop` 调用创作工具，独立 GPU worker 执行生图和视频，FFmpeg 负责导出。仓库根目录目前没有 LICENSE 文件，这里不另造协议名。
+
+## Comparison & Links
+
+诚实对比见仓库 README 的 /vs 小节：字幕音乐转场、没有本地显卡、以及多人外网托管时，剪映或云端工具仍然更合适。仓库地址：https://github.com/magele758/aigc-creator-platform
