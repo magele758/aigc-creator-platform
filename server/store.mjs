@@ -176,11 +176,17 @@ export function mutateProject(id, fn, expected, afterSave) {
 function cleanId(value) {
   return str(value, 120, '标识');
 }
+function renderModeOf(value) {
+  if (value == null || value === '') return 'still';
+  must(value === 'still' || value === 'video', '镜头成片方式无效');
+  return value;
+}
 function patchShots(shots) {
   return list(shots, 500, '镜头').map((s) => ({
     id: cleanId(s.id),
     title: str(s.title, 220, '镜头名'),
     prompt: str(s.prompt ?? '', 8000, '导演指令', true),
+    renderMode: renderModeOf(s.renderMode),
     ...(s.imagePrompt ? { imagePrompt: str(s.imagePrompt, 8000, '画面指令') } : {}),
     ...(s.videoPrompt ? { videoPrompt: str(s.videoPrompt, 8000, '运动指令') } : {}),
     ...(s.image ? { image: cleanId(s.image) } : {}),
@@ -273,7 +279,10 @@ export function patchProject(id, patch, afterSave) {
         const assets = assetList(p);
         p.sequence = list(patch.sequence, 500, '时间线').map((c) => {
           const a = assets.find((a) => a.id === c.assetId);
-          must(a?.kind === 'video', '时间线引用了不可访问的视频');
+          must(
+            a && a.role !== 'mask' && (a.kind === 'video' || a.kind === 'image'),
+            '时间线引用了不可访问的素材',
+          );
           const trimIn = Number(c.trimIn || 0),
             duration = Number(c.duration ?? a.duration);
           must(

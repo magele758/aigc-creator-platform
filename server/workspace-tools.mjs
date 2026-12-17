@@ -92,6 +92,9 @@ export const workspaceSchema = {
     exportWidth: integer,
     exportHeight: integer,
     exportFps: integer,
+    renderMode: choice(['still', 'video']),
+    maxVideoShots: integer,
+    stillDuration: { type: 'number' },
   },
 };
 export const workspaceInstructions = [
@@ -100,7 +103,7 @@ export const workspaceInstructions = [
   '清单用 offset/limit 翻页，返回 items 与 nextOffset。完整文字用 offset/length，连续读取 text 直到 nextOffset 为空。chapter_read 传 chapterId 读完整正文；outline_read 传 outlineId；shot_read 传 shotId 并用 field=prompt/imagePrompt/videoPrompt；asset_read 传 assetId 读素材参数、授权地址和分页生成指令。',
   'asset_share 传（来源）projectId、assetId、targetProjectId、mode=reference 或 copy。share_revoke 传来源 projectId 和 shares_list 返回的 grantId，只撤销引用。仅按明确的目标项目与共享方式执行。',
   'jobs_list 默认为当前项目，可用 allProjects=true 查看整个工作室。job_read/job_retry 传 jobId，读取任务或重试失败、中断的制作和导演任务。不能重试当前任务、祖先或正在执行的任务，也不能派生新的自由导演任务。providers_list 返回真实配置状态。',
-  'job_start 传 kind。agent 是从简报到成片，若要独立新建项目加 newProject=true、brief、可选 name/chapters；新建空工程再制作则直接指定其 projectId。outline 重写大纲；script 可用 chapterId 单独生成；image/edit/video 可传 title、prompt、mainAssetId、maskAssetId、referenceAssetIds、shotId；export 从当前时间线导出。默认用本地 4090，有明确要求可选择已配置的 provider。可选 seed/width/height/steps、视频 frames/fps/videoProfile、导出 exportWidth/exportHeight、完整制片 continuityAssetId。',
+  'job_start 传 kind。agent 是从简报到成片，若要独立新建项目加 newProject=true、brief、可选 name/chapters；新建空工程再制作则直接指定其 projectId。outline 重写大纲；script 可用 chapterId 单独生成；image/edit/video 可传 title、prompt、mainAssetId、maskAssetId、referenceAssetIds、shotId；export 从当前时间线导出。默认用本地 4090，有明确要求可选择已配置的 provider。可选 seed/width/height/steps、视频 frames/fps/videoProfile、导出 exportWidth/exportHeight、完整制片 continuityAssetId。镜头账单默认静帧：renderMode 取 still 或 video（缺省 still），maxVideoShots 为单片视频镜头上限（默认 2），stillDuration 为静帧片段秒数（默认 2.5）。',
   'job_start/job_retry 返回 jobId 及提交时的状态，尚未完成的提交不能当成成片、素材或成功结果。读取真实任务状态和产物。返回的素材地址按项目授权。',
 ].join('\n');
 
@@ -303,7 +306,14 @@ function readWorkspace(a, projectId) {
       const chapters = a.chapterId ? [select(p.chapters, a.chapterId, '剧本章节')] : p.chapters;
       return page(
         chapters.flatMap((c) =>
-          c.shots.map((s) => ({ id: s.id, chapterId: c.id, title: s.title, image: s.image, video: s.video })),
+          c.shots.map((s) => ({
+            id: s.id,
+            chapterId: c.id,
+            title: s.title,
+            renderMode: s.renderMode === 'video' ? 'video' : 'still',
+            image: s.image,
+            video: s.video,
+          })),
         ),
         a,
       );
@@ -320,6 +330,7 @@ function readWorkspace(a, projectId) {
         chapterId: c.id,
         image: s.image,
         video: s.video,
+        renderMode: s.renderMode === 'video' ? 'video' : 'still',
         field,
         ...textPage(s[field], a),
       };
@@ -394,6 +405,9 @@ const jobFields = [
   'exportWidth',
   'exportHeight',
   'exportFps',
+  'renderMode',
+  'maxVideoShots',
+  'stillDuration',
 ];
 function writeWorkspace(a, projectId, ctx) {
   if (a.op === 'project_create') {

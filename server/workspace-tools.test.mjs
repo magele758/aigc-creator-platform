@@ -114,6 +114,8 @@ test('清单和长文本分页可完整回读，清单与素材详情不泄露�
     executeWorkspace({ op: 'shot_read', projectId: id, shotId: 's', field: 'videoPrompt' }).text,
     '俯拍',
   );
+  assert.equal(executeWorkspace({ op: 'shots_list', projectId: id }).items[0].renderMode, 'still');
+  assert.equal(executeWorkspace({ op: 'shot_read', projectId: id, shotId: 's' }).renderMode, 'still');
   mutateProject(id, (p) =>
     p.assets.push({
       id: 'private',
@@ -164,6 +166,31 @@ test('子任务复用原任务号；明确排队、失败和重试，不复递�
     () => executeWorkspace({ op: 'job_start', kind: 'video', newProject: true }, ctx('accidental', id)),
     /完整制片/,
   );
+});
+
+test('job_start 收下镜头账单参数，非法成片方式在入队前拒绝', async () => {
+  const id = create('账单');
+  const req = {
+    op: 'job_start',
+    kind: 'export',
+    renderMode: 'still',
+    maxVideoShots: 2,
+    stillDuration: 2.5,
+  };
+  const queued = executeWorkspace(req, ctx('billing', id));
+  const request = job(queued.jobId).request;
+  assert.equal(request.renderMode, 'still');
+  assert.equal(request.maxVideoShots, 2);
+  assert.equal(request.stillDuration, 2.5);
+  assert.throws(
+    () => executeWorkspace({ op: 'job_start', kind: 'export', renderMode: 'gif' }, ctx('bad-mode', id)),
+    /参数无效/,
+  );
+  assert.throws(
+    () => executeWorkspace({ op: 'job_start', kind: 'export', maxVideoShots: 99 }, ctx('bad-cap', id)),
+    /上限/,
+  );
+  await nextTurn();
 });
 
 test('可以代理恢复独立导演任务，创建链和断点重试链都拒绝环', async () => {

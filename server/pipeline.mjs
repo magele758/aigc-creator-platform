@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { requestCommand } from './model.mjs';
 import { generateMedia, exportSequence, chooseInputs } from './media.mjs';
+
+export const runtime = { requestCommand, generateMedia, exportSequence };
 import {
   addJob,
   job,
@@ -46,6 +48,20 @@ export function enqueue(body) {
   if (body.kind === 'command') must(body.prompt?.trim(), '请填写导演委托内容');
   if (body.kind === 'agent' && !body.projectId)
     must(body.brief?.trim() || body.prompt?.trim(), '请填写创作委托');
+  if (body.renderMode != null) must(body.renderMode === 'still' || body.renderMode === 'video', '镜头成片方式无效');
+  if (body.maxVideoShots != null)
+    must(
+      Number.isInteger(body.maxVideoShots) && body.maxVideoShots >= 0 && body.maxVideoShots <= 24,
+      '单片视频镜头上限无效',
+    );
+  if (body.stillDuration != null)
+    must(
+      typeof body.stillDuration === 'number' &&
+        Number.isFinite(body.stillDuration) &&
+        body.stillDuration > 0 &&
+        body.stillDuration <= 3600,
+      '静帧时长无效',
+    );
   if (['image', 'edit', 'video'].includes(body.kind)) chooseInputs(project(body.projectId), body);
   const { j, created } = addJob(body);
   if (created) afterCommit(() => setImmediate(() => execute(j.id)));
@@ -84,7 +100,7 @@ function setup(j) {
       if (j.checkpoints[key] && (spec.immutable || j.checkpointInputs[key] === inputHash))
         return j.checkpoints[key];
       emit(key + '.directing');
-      const r = await requestCommand({
+      const r = await runtime.requestCommand({
         ...spec,
         onEvent: (event) => {
           if (event.type === 'tool_resubmission')
@@ -218,6 +234,7 @@ async function scriptStage(j, ctl) {
       prompt: c.imagePrompt,
       imagePrompt: c.imagePrompt,
       videoPrompt: c.videoPrompt,
+      renderMode: r.renderMode === 'video' ? 'video' : 'still',
     };
     if (existing) {
       existing.title = c.title;
@@ -228,7 +245,20 @@ async function scriptStage(j, ctl) {
   patchProject(p.id, { chapters, expectedRevision: live.revision });
   ctl.emit('script.saved', { chapters: spec.chapters.length });
 }
-async function produce(j, ctl) {
+function renderModeOf(shot) {
+  return shot?.renderMode === 'video' ? 'video' : 'still';
+}
+function videoShotCap(request) {
+  const n = request.maxVideoShots ?? 2;
+  must(Number.isInteger(n) && n >= 0 && n <= 24, '单片视频镜头上限无效');
+  return n;
+}
+function stillClipDuration(request) {
+  const n = request.stillDuration ?? 2.5;
+  must(typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 3600, '静帧时长无效');
+  return n;
+}
+export async function produce(j, ctl) {
   const r = j.request;
   if (!j.projectId || !project(j.projectId).outline.length) await outlineStage(j, ctl);
   let p = project(j.projectId);
@@ -283,12 +313,15 @@ async function produce(j, ctl) {
     must(shot, '制作过程中镜头已被移除', 409);
     return shot;
   };
+  const cap = videoShotCap(r);
+  const videoCount = plan.orderedShotIds.filter((id) => renderModeOf(currentShot(id)) === 'video').length;
+  must(videoCount <= cap, `单片视频镜头不能超过 ${cap} 个，当前 ${videoCount} 个`);
   // Keep one model resident through each pass on the single GPU.
   for (const [index, id] of plan.orderedShotIds.entries()) {
     const shot = currentShot(id);
     if (shot.image) continue;
     ctl.emit('illustration.requested', { shotId: id, title: shot.title });
-    const a = await generateMedia(
+    const a = await runtime.generateMedia(
       j,
       {
         kind: 'image',
@@ -306,9 +339,9 @@ async function produce(j, ctl) {
   }
   for (const [index, id] of plan.orderedShotIds.entries()) {
     const shot = currentShot(id);
-    if (shot.video) continue;
+    if (renderModeOf(shot) !== 'video' || shot.video) continue;
     ctl.emit('video.requested', { shotId: id, title: shot.title });
-    const a = await generateMedia(
+    const a = await runtime.generateMedia(
       j,
       {
         kind: 'video',
@@ -329,8 +362,11 @@ async function produce(j, ctl) {
     for (const id of plan.orderedShotIds) {
       const c = latest.chapters.find((c) => c.shots.some((s) => s.id === id));
       must(c, '镜头已移除', 409);
-      const s = c.shots.find((s) => s.id === id),
-        a = getAsset(latest, s.video);
+      const s = c.shots.find((s) => s.id === id);
+      const still = renderModeOf(s) !== 'video';
+      if (still) must(s.image, '静帧镜头缺少插图');
+      const a = getAsset(latest, still ? s.image : s.video);
+      const duration = still ? stillClipDuration(r) : a.duration;
       if (!sequence.some((x) => x.shotId === s.id && x.assetId === a.id))
         sequence.push({
           id: uid(),
@@ -339,14 +375,14 @@ async function produce(j, ctl) {
           chapterId: c.id,
           shotId: s.id,
           trimIn: 0,
-          duration: a.duration,
+          duration,
         });
     }
     patchProject(p.id, { sequence, expectedRevision: latest.revision });
     j.checkpoints.cutReady = true;
     ctl.emit('cut.saved', { clips: sequence.length });
   }
-  const a = await exportSequence(j, ctl.emit);
+  const a = await runtime.exportSequence(j, ctl.emit);
   return { assetId: a.id, projectId: p.id, deliveryUrl: mediaUrl(p.id, a.id) };
 }
 async function execute(id) {
@@ -372,8 +408,8 @@ async function execute(id) {
       }
     } else if (j.kind === 'outline') await outlineStage(j, ctl);
     else if (j.kind === 'script') await scriptStage(j, ctl);
-    else if (j.kind === 'export') a = await exportSequence(j, ctl.emit);
-    else a = await generateMedia(j, j.request, 'independent', ctl.emit);
+    else if (j.kind === 'export') a = await runtime.exportSequence(j, ctl.emit);
+    else a = await runtime.generateMedia(j, j.request, 'independent', ctl.emit);
     j.result ??= {
       projectId: j.projectId,
       ...(a
