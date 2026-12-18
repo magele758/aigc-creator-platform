@@ -380,3 +380,23 @@ test('跨章移动或移除镜头同步画布与剪辑的关联，保留既有�
   );
   assert.equal(db.project(p.id).chapters[0].shots.length, 1);
 });
+
+test('新镜头默认静帧，可显式标成视频后再改回', async () => {
+  const { p, j } = fixture([]);
+  await call(j, p, 'modes', [
+    { op: 'shot_add', target: 'ch', title: '静', text: '停' },
+    { op: 'shot_add', target: 'ch', title: '动', text: '推', renderMode: 'video' },
+  ]);
+  const shots = db.project(p.id).chapters[0].shots;
+  const still = shots.find((s) => s.title === '静');
+  const video = shots.find((s) => s.title === '动');
+  assert.equal(still.renderMode, 'still');
+  assert.equal(video.renderMode, 'video');
+  assert.equal(db.project(p.id).chapters[0].shots[0].renderMode, 'still');
+  await call(j, p, 'flip', [{ op: 'shot_edit', target: still.id, renderMode: 'video' }]);
+  assert.equal(db.project(p.id).chapters[0].shots.find((s) => s.id === still.id).renderMode, 'video');
+  await assert.rejects(
+    call(j, p, 'bad-mode', [{ op: 'shot_add', target: 'ch', title: '坏', renderMode: 'gif' }]),
+    /renderMode/,
+  );
+});

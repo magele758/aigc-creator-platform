@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -8,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from media.export import export
+from media.export import export, still_raster_command
 from providers import run
 
 
@@ -76,6 +77,89 @@ class CutTest(unittest.TestCase):
                 export({"clips": [{"path": str(a), "trimIn": 1.5, "duration": 1}]}, dest)
             self.assertEqual(dest.read_bytes(), before)
             self.assertEqual(json.loads(Path(str(dest) + ".json").read_text())["frames"], 48)
+            self.assertEqual([c["still"] for c in result["clips"]], [False, False])
+
+    def test_still_raster_command_matches_project_geometry(self):
+        cmd = still_raster_command(Path("frame.png"), Path("out.mov"), 960, 540, 24, 62)
+        text = " ".join(cmd)
+        self.assertIn("tpad=stop_mode=clone", text)
+        self.assertIn("scale=960:540", text)
+        self.assertIn("fps=24", text)
+        self.assertIn("frame.png", text)
+        self.assertEqual(cmd[cmd.index("-frames:v") + 1], "62")
+        self.assertIn("-an", cmd)
+
+    def test_still_png_becomes_aligned_h264_aac(self):
+        if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+            self.skipTest("ffmpeg not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            png = d / "still.png"
+            dest = d / "cut.mp4"
+            subprocess.check_call(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=red:s=96x64",
+                    "-frames:v",
+                    "1",
+                    str(png),
+                ]
+            )
+            result = export(
+                {
+                    "fps": 24,
+                    "width": 96,
+                    "height": 64,
+                    "clips": [
+                        {
+                            "path": str(png),
+                            "duration": 1,
+                            "shotId": "s-still",
+                            "assetId": "img",
+                            "title": "静帧",
+                        }
+                    ],
+                },
+                dest,
+            )
+            clip = result["clips"][0]
+            self.assertTrue(clip["still"])
+            self.assertEqual(clip["audio"], "silence")
+            self.assertEqual(clip["frames"], 24)
+            self.assertEqual(clip["shotId"], "s-still")
+            self.assertEqual(clip["assetId"], "img")
+            self.assertEqual(clip["sourceSize"], [96, 64])
+            self.assertEqual(clip["sourceInFrame"], 0)
+            spec = json.loads(
+                subprocess.check_output(
+                    [
+                        "ffprobe",
+                        "-v",
+                        "error",
+                        "-count_frames",
+                        "-show_streams",
+                        "-show_format",
+                        "-of",
+                        "json",
+                        str(dest),
+                    ]
+                )
+            )
+            video = next(s for s in spec["streams"] if s["codec_type"] == "video")
+            audio = next(s for s in spec["streams"] if s["codec_type"] == "audio")
+            self.assertEqual(video["codec_name"], "h264")
+            self.assertEqual(audio["codec_name"], "aac")
+            self.assertEqual(int(video["nb_read_frames"]), 24)
+            self.assertLess(abs(float(spec["format"]["duration"]) - 1), 0.05)
+            self.assertLess(abs(float(video["duration"]) - 1), 0.05)
+            self.assertLess(abs(float(audio["duration"]) - 1), 0.05)
 
 
 class OptionalProviderContractTests(unittest.TestCase):

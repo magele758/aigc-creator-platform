@@ -238,7 +238,9 @@ def film_flow():
     assert len(pr["outline"]) == len(pr["chapters"]) == 2
     shots = [s for c in pr["chapters"] for s in c["shots"]]
     assert all(c["text"].strip() for c in pr["chapters"])
-    assert len(shots) >= 2 and all(s.get("image") and s.get("video") for s in shots)
+    assert len(shots) >= 2 and all(s.get("image") for s in shots)
+    assert all(s.get("video") for s in shots if s.get("renderMode") == "video")
+    video_model_calls = sum(1 for event in j.get("events", []) if event.get("stage") == "video.requested")
     assert len(pr["sequence"]) >= 2
     dest = download(j["result"]["deliveryUrl"], "红舟过雨.mp4")
     spec = ffprobe(dest)
@@ -246,14 +248,23 @@ def film_flow():
     assert v["codec_name"] == "h264" and int(v["nb_read_frames"]) > 1
     assert any(s["codec_name"] == "aac" for s in spec["streams"])
     assets = {a["id"]: a for a in pr["assets"]}
+    shot_mode = {s["id"]: s.get("renderMode", "still") for s in shots}
+    still_clips = sum(
+        1
+        for c in pr["sequence"]
+        if shot_mode.get(c.get("shotId"), "still") != "video" or assets[c["assetId"]].get("kind") == "image"
+    )
     clips = []
     cursor = 0
     for i, c in enumerate(pr["sequence"]):
         a = assets[c["assetId"]]
-        src = download(a.get("playback") or a["src"], f"shot-{i+1}.mp4")
+        is_still = shot_mode.get(c.get("shotId"), "still") != "video" or a.get("kind") == "image"
+        suffix = "png" if a.get("kind") == "image" else "mp4"
+        src = download(a.get("playback") or a["src"], f"shot-{i+1}.{suffix}")
         clip = ffprobe(src)
         stream = next(s for s in clip["streams"] if s["codec_type"] == "video")
-        seconds = float(clip["format"]["duration"])
+        raw_duration = clip["format"].get("duration")
+        seconds = float(raw_duration) if raw_duration not in (None, "N/A") else float(c.get("duration") or 2.5)
         ref_time = min(0.35, seconds / 4)
         original = pixels(src, frame=(c.get("trimIn", 0) + ref_time))
         merged = pixels(dest, frame=cursor + ref_time)
@@ -288,13 +299,14 @@ def film_flow():
         d0 = tiny(src, 0)
         d1 = tiny(src, max(0, seconds - 0.25))
         diff = sum(abs(a - b) for a, b in zip(d0, d1)) / len(d0)
-        assert diff > 0.25, (i, diff)
+        if not is_still:
+            assert diff > 0.25, (i, diff)
         k = c.get("duration") or seconds
         clips.append(
             {
                 "asset": a["id"],
                 "sha256": hashlib.sha256(src.read_bytes()).hexdigest(),
-                "nativeFrames": int(stream["nb_read_frames"]),
+                "nativeFrames": int(stream.get("nb_read_frames") or stream.get("nb_frames") or 1),
                 "duration": seconds,
                 "firstLastMeanDifference": round(diff, 2),
                 "cutMeanError": round(err, 2),
@@ -311,6 +323,8 @@ def film_flow():
             "jobId": j["id"],
             "chapters": [c["title"] for c in pr["chapters"]],
             "shots": clips,
+            "videoModelCalls": video_model_calls,
+            "stillClips": still_clips,
             "width": v["width"],
             "height": v["height"],
             "frames": int(v["nb_read_frames"]),

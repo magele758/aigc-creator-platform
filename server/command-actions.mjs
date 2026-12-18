@@ -70,6 +70,7 @@ export const studioOperationsSchema = {
           text: string,
           imagePrompt: string,
           videoPrompt: string,
+          renderMode: { type: 'string', enum: ['still', 'video'] },
           asset: string,
           mask: string,
           refs: { type: 'array', items: string },
@@ -114,6 +115,7 @@ function snapshot(p) {
         id: s.id,
         title: s.title,
         prompt: s.prompt?.slice(0, 300),
+        renderMode: s.renderMode === 'video' ? 'video' : 'still',
         image: s.image,
         video: s.video,
       })),
@@ -181,6 +183,7 @@ function reorder(rows, id, index, label) {
 function setSplitPrompts(shot, action) {
   for (const key of ['imagePrompt', 'videoPrompt'])
     if (action[key] !== undefined) shot[key] = action[key]?.trim();
+  if (action.renderMode !== undefined) shot.renderMode = action.renderMode === 'video' ? 'video' : 'still';
 }
 function planPatch(p, a, j, index) {
   const clip = () => lookup(p.sequence, a.target, '剪辑片段');
@@ -273,7 +276,12 @@ function planPatch(p, a, j, index) {
     case 'shot_add': {
       const chapter = lookup(p.chapters, a.target, '所选章节');
       must(a.title?.trim(), '新镜头需要标题');
-      const shot = { id: newTargetId(j, index, a.op), title: a.title.trim(), prompt: a.text?.trim() || '' };
+      const shot = {
+        id: newTargetId(j, index, a.op),
+        title: a.title.trim(),
+        prompt: a.text?.trim() || '',
+        renderMode: 'still',
+      };
       setSplitPrompts(shot, a);
       insertAt(chapter.shots, shot, a.index);
       return { chapters: p.chapters };
@@ -305,7 +313,9 @@ function planPatch(p, a, j, index) {
     case 'shot_edit': {
       const s = lookup(shots, a.target, '镜头');
       must(
-        a.title?.trim() || [a.text, a.imagePrompt, a.videoPrompt].some((v) => typeof v === 'string'),
+        a.title?.trim() ||
+          a.renderMode ||
+          [a.text, a.imagePrompt, a.videoPrompt].some((v) => typeof v === 'string'),
         '缺少修改后的文字',
       );
       if (a.title?.trim()) s.title = a.title.trim();
@@ -403,7 +413,7 @@ export const studioOperationsGuide =
   '后续动作可用 $lastOutline/$lastChapter/$lastShot 指同一批内新建的对象。' +
   'outline_remove/chapter_remove/shot_remove 按 target 删除对应结构，保留媒体和已入剪的片段。' +
   'outline_move、chapter_move、shot_move 按 index 移动对象，shot_move 用 next 可移至其他章节。' +
-  'outline_edit/chapter_edit/shot_edit 支持 title/text，shot_add/shot_edit 的 imagePrompt、videoPrompt 可独立设置。' +
+  'outline_edit/chapter_edit/shot_edit 支持 title/text，shot_add/shot_edit 的 imagePrompt、videoPrompt 可独立设置，renderMode 取 still 或 video，缺省 still。' +
   'map_move(target,x,y)，map_reset 恢复所有节点的自动布局；link_shots(target,next)、unlink_shots(target)。' +
   'adopt_asset(target=镜头,asset=已有图片或视频)；append_chain(target=起始镜头) 将串联镜头一次入剪。' +
   'image/edit/video 的 text 是媒体提示词，target 是可选镜头。asset 是主图或视频首帧，refs 是参考图标识。' +
@@ -431,6 +441,8 @@ function validatePlan(v) {
     if (a.op === 'chapter_add')
       must(a.title?.trim() || a.target, 'chapter_add 需要 title 或对应的大纲 target');
     if (a.op === 'shot_add') must(a.target && a.title?.trim(), 'shot_add 需要所属章节 target 和镜头 title');
+    if (a.renderMode !== undefined)
+      must(a.renderMode === 'still' || a.renderMode === 'video', 'renderMode 只能是 still 或 video');
     if (a.op === 'adopt_asset') must(a.target && a.asset, 'adopt_asset 需要 target 镜头和 asset 素材');
     if (a.op === 'map_move')
       must(a.target && Number.isFinite(a.x) && Number.isFinite(a.y), 'map_move 需要 target、x 和 y');

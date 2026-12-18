@@ -69,6 +69,76 @@ def bounded_int(n, low, high):
     return int(n)
 
 
+STILL_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+STILL_CODECS = {"png", "mjpeg", "webp", "bmp"}
+MOTION_CODECS = {"h264", "hevc", "vp9", "vp8", "av1", "mpeg4", "prores"}
+
+
+def video_stream(info):
+    return next(
+        (
+            x
+            for x in info.get("streams") or []
+            if x.get("codec_type") == "video" and not (x.get("disposition") or {}).get("attached_pic")
+        ),
+        None,
+    )
+
+
+def is_still_image(path, info):
+    stream = video_stream(info)
+    suffix = Path(path).suffix.lower()
+    if stream is None:
+        return suffix in STILL_SUFFIXES or any(x.get("width") and x.get("height") for x in info.get("streams") or [])
+    codec = stream.get("codec_name") or ""
+    if codec in MOTION_CODECS:
+        return False
+    frames = stream.get("nb_frames")
+    single = frames in (None, "1", 1)
+    return single and codec in STILL_CODECS and (suffix in STILL_SUFFIXES or codec in {"png", "bmp"})
+
+
+def image_size(info):
+    stream = next((x for x in info.get("streams") or [] if x.get("width") and x.get("height")), None)
+    if not stream:
+        raise ValueError("静帧无法读取分辨率")
+    return int(stream["width"]), int(stream["height"])
+
+
+def still_raster_command(src, dest, width, height, fps, frames):
+    vf = (
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,"
+        f"tpad=stop_mode=clone:stop_duration={2 / fps}"
+    )
+    return [
+        "ffmpeg",
+        "-nostdin",
+        "-hide_banner",
+        "-v",
+        "error",
+        "-y",
+        "-loop",
+        "1",
+        "-i",
+        str(src),
+        "-frames:v",
+        str(frames),
+        "-vf",
+        vf,
+        "-an",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "17",
+        "-preset",
+        "veryfast",
+        "-pix_fmt",
+        "yuv420p",
+        str(dest),
+    ]
+
+
 def export(req, dest):
     started = time.perf_counter()
     clips = req["clips"]
@@ -93,14 +163,24 @@ def export(req, dest):
             if path not in cache:
                 cache[path] = probe(path), digest(path)
             info, source_hash = cache[path]
-            v = next(
-                (
-                    x
-                    for x in info["streams"]
-                    if x["codec_type"] == "video" and not x.get("disposition", {}).get("attached_pic")
-                ),
-                None,
-            )
+            still = is_still_image(path, info)
+            still_size = image_size(info) if still else None
+            if still and i == 0:
+                w = bounded_int(still_size[0] if w is None else w, 16, 4096)
+                h = bounded_int(still_size[1] if h is None else h, 16, 4096)
+            if still:
+                if w is None or h is None:
+                    raise ValueError("静帧导出需要工程分辨率")
+                if int(w) % 2 or int(h) % 2:
+                    raise ValueError("输出宽高应为偶数")
+                if clip.get("duration") is None:
+                    raise ValueError(f"第 {i+1} 段静帧需要指定时长")
+                span = time_value(clip.get("trimIn", 0)) + time_value(clip["duration"])
+                raster = wd / f"still-{i:04d}.mov"
+                run(still_raster_command(path, raster, w, h, fps, to_frame(span, fps) + 2))
+                path = raster
+                info = probe(raster)
+            v = video_stream(info)
             if not v:
                 raise ValueError(f"第 {i+1} 段缺少视频轨")
             if i == 0:
@@ -177,12 +257,13 @@ def export(req, dest):
                     "assetId": clip.get("assetId"),
                     "title": clip.get("title"),
                     "sourceSha256": source_hash,
-                    "sourceSize": [v["width"], v["height"]],
+                    "sourceSize": list(still_size) if still_size else [v["width"], v["height"]],
                     "sourceFps": v.get("avg_frame_rate"),
                     "sourceInFrame": start,
                     "sequenceInFrame": cursor,
                     "frames": n,
                     "audio": "source" if source_audio else "silence",
+                    "still": still,
                 }
             )
             cursor += n

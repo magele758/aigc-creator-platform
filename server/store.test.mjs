@@ -108,6 +108,50 @@ test('同一项目的重复提交只产生一个作业，参数或操作范围�
   other.status = 'failed';
   saveJob(other);
 });
+test('镜头缺省为静帧，时间线可以引用插图并保留指定时长', () => {
+  const p = createProject({ name: '静帧' });
+  const saved = patchProject(p.id, {
+    chapters: [{ id: 'c', title: '章', text: '', shots: [{ id: 's', title: '镜', prompt: '' }] }],
+  });
+  assert.equal(project(p.id).chapters[0].shots[0].renderMode, 'still');
+  const marked = patchProject(p.id, {
+    chapters: [
+      {
+        id: 'c',
+        title: '章',
+        text: '',
+        shots: [{ id: 's', title: '镜', prompt: '', renderMode: 'video' }],
+      },
+    ],
+    expectedRevision: saved.revision,
+  });
+  assert.equal(project(p.id).chapters[0].shots[0].renderMode, 'video');
+  assert.throws(
+    () =>
+      patchProject(p.id, {
+        chapters: [
+          {
+            id: 'c',
+            title: '章',
+            text: '',
+            shots: [{ id: 's', title: '镜', prompt: '', renderMode: 'pan' }],
+          },
+        ],
+        expectedRevision: marked.revision,
+      }),
+    /成片方式/,
+  );
+  assert.equal(project(p.id).chapters[0].shots[0].renderMode, 'video');
+  mutateProject(p.id, (x) => x.assets.push({ id: 'still', kind: 'image', title: '插图', file: 'a.png' }));
+  const live = project(p.id);
+  patchProject(p.id, {
+    sequence: [{ assetId: 'still', shotId: 's', title: '镜', duration: 2.5, trimIn: 0 }],
+    expectedRevision: live.revision,
+  });
+  assert.equal(project(p.id).sequence[0].assetId, 'still');
+  assert.equal(project(p.id).sequence[0].duration, 2.5);
+});
+
 test('重启将活动任务标明可恢复，保留导演决定，已完成任务保持成功', () => {
   const p = createProject({ name: '恢复' }),
     running = addJob({ kind: 'agent', projectId: p.id }).j,
